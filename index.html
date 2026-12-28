@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BOMB DEFUSAL TERMINAL - バーコード爆弾解除プロトタイプ</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: デジタル時計風 & 日本語UI -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&family=JetBrains+Mono:wght@500;700;800&family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet" />
+
+  <!-- html5-qrcode (カメラでバーコード読み取り) -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <!-- JsBarcode (テスト用CODE128バーコード描画) -->
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+
+  <style>
+    :root {
+      --bg-deep: #070b14;
+      --panel-bg: #0f172a;
+      --neon-red: #ff2a4b;
+      --neon-amber: #ffb020;
+      --neon-green: #00e676;
+    }
+
+    body {
+      font-family: 'Noto Sans JP', 'Inter', sans-serif;
+      background-color: var(--bg-deep);
+      color: #e2e8f0;
+      overscroll-behavior: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .font-mono-digital {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* スキャンライン背景演出 */
+    .terminal-bg {
+      background-image:
+        radial-gradient(circle at 50% 0%, rgba(255, 42, 75, 0.12), transparent 55%),
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+      background-size: 100% 100%, 24px 24px, 24px 24px;
+    }
+
+    /* タイマー発光 */
+    .glow-red {
+      text-shadow: 0 0 12px rgba(255, 42, 75, 0.75), 0 0 28px rgba(255, 42, 75, 0.35);
+    }
+    .glow-amber {
+      text-shadow: 0 0 12px rgba(255, 176, 32, 0.75);
+    }
+    .glow-green {
+      text-shadow: 0 0 12px rgba(0, 230, 118, 0.75);
+    }
+
+    /* 警告ストライプ */
+    .hazard-stripe {
+      background: repeating-linear-gradient(
+        -45deg,
+        rgba(255, 42, 75, 0.22),
+        rgba(255, 42, 75, 0.22) 10px,
+        rgba(15, 23, 42, 0.8) 10px,
+        rgba(15, 23, 42, 0.8) 20px
+      );
+    }
+
+    /* カメラビューアの調整 */
+    #qr-reader {
+      border: none !important;
+      background: #000;
+    }
+    #qr-reader video {
+      border-radius: 0.75rem;
+      object-fit: cover;
+    }
+    /* html5-qrcodeの不要なデフォルトUIを非表示 */
+    #qr-reader__dashboard_section_csr button,
+    #qr-reader__dashboard_section_swaplink {
+      display: none !important;
+    }
+
+    /* レーザーアニメーション */
+    @keyframes scanLaser {
+      0%, 100% { top: 15%; opacity: 0.6; }
+      50% { top: 85%; opacity: 1; }
+    }
+    .laser-line {
+      position: absolute;
+      left: 8%;
+      right: 8%;
+      height: 2px;
+      background: #ff2a4b;
+      box-shadow: 0 0 10px #ff2a4b, 0 0 20px #ff2a4b;
+      animation: scanLaser 2s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    /* 画面シェイク（不正解・爆発時） */
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-8px); }
+      40% { transform: translateX(8px); }
+      60% { transform: translateX(-6px); }
+      80% { transform: translateX(6px); }
+    }
+    .animate-shake {
+      animation: shake 0.35s ease-in-out;
+    }
+
+    /* 印刷用スタイル（テスト用バーコード一覧のみを綺麗に印刷） */
+    @media print {
+      body * {
+        visibility: hidden;
+      }
+      #barcode-print-area,
+      #barcode-print-area * {
+        visibility: visible;
+      }
+      #barcode-print-area {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        background: #ffffff !important;
+        color: #000000 !important;
+        padding: 16px;
+      }
+      .no-print {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="terminal-bg min-h-screen flex flex-col items-center justify-start selection:bg-rose-500/30">
+
+  <!-- メインコンテナ（スマホ縦長に最適化） -->
+  <div id="app-shell" class="w-full max-w-md min-h-screen flex flex-col px-3 py-3 sm:py-5 relative">
+
+    <!-- ==================== 常時表示ヘッダー（タイマー＆ステータス） ==================== -->
+    <header class="w-full bg-slate-900/95 border border-slate-700/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md sticky top-2 z-30">
+      <div class="flex items-center justify-between gap-2 mb-1.5">
+        <div class="flex items-center gap-2">
+          <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="status-label" class="text-[11px] font-mono-digital tracking-widest uppercase text-slate-400">
+            STANDBY // UNIT-01
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <!-- バーコード一覧モーダルを開くボタン -->
+          <button
+            id="btn-open-barcodes"
+            type="button"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-amber-300 flex items-center gap-1 transition active:scale-95"
+            title="テスト用バーコード一覧を表示"
+          >
+            <span>🧾</span>
+            <span>テスト用バーコード</span>
+          </button>
+          <!-- ミュート切替ボタン -->
+          <button
+            id="btn-mute"
+            type="button"
+            class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sm transition active:scale-95"
+            aria-label="効果音のオン・オフ"
+            title="効果音のオン・オフ"
+          >
+            🔊
+          </button>
+        </div>
+      </div>
+
+      <!-- カウントダウンタイマー表示 -->
+      <div class="bg-black/80 border border-slate-800 rounded-xl py-2 px-3 flex items-center justify-between">
+        <div class="text-left">
+          <div class="text-[10px] font-mono-digital text-slate-500 tracking-widest">TIME REMAINING</div>
+          <div id="step-badge" class="text-xs font-bold text-amber-400 mt-0.5">MISSION READY</div>
+        </div>
+        <div id="timer-display" class="font-mono-digital text-4xl sm:text-5xl font-extrabold tracking-wider text-rose-500 glow-red">
+          10:00
+        </div>
+      </div>
+    </header>
+
+    <!-- トースト通知（alert代替） -->
+    <div id="toast-container" class="fixed top-24 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm pointer-events-none flex flex-col gap-2"></div>
+
+    <!-- ==================== 画面1: タイトル画面 ==================== -->
+    <main id="screen-title" class="flex-1 flex flex-col justify-center items-center py-6 gap-6">
+      <div class="w-full bg-slate-900/90 border border-rose-500/40 rounded-2xl p-6 text-center shadow-2xl relative overflow-hidden">
+        <div class="hazard-stripe h-3 w-full absolute top-0 left-0"></div>
+        <div class="mt-3 inline-block px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs font-mono-digital tracking-widest">
+          WARNING // EXPLOSIVE DEVICE DETECTED
+        </div>
+        <h1 class="text-2xl sm:text-3xl font-black text-white mt-4 leading-tight tracking-tight">
+          バーコードだらけの<br />
+          <span class="text-rose-500">爆弾</span>からの脱出
+        </h1>
+        <p class="text-xs text-slate-400 mt-2 font-mono-digital">
+          BARCODE DEFUSAL PROTOTYPE v1.0
+        </p>
+
+        <div class="mt-5 text-left bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-xs sm:text-sm text-slate-300 space-y-2">
+          <p class="font-bold text-amber-400">【ミッション概要】</p>
+          <p>制限時間 <strong class="text-white">10分間</strong> 以内に、スマホのカメラで正解のバーコードを読み取り、全4ステップのロックを解除せよ。</p>
+          <p class="text-slate-400 text-xs">
+            ※上部の「🧾 テスト用バーコード」を別端末やPCで表示（または印刷）すると、カメラで実機テストできます。画面下部のテストツールでも操作可能です。
+          </p>
+        </div>
+
+        <button
+          id="btn-start-mission"
+          type="button"
+          class="mt-6 w-full py-4 px-6 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black text-lg tracking-wider shadow-lg shadow-rose-900/50 border border-rose-400/50 transition active:scale-95"
+        >
+          MISSION START (10:00)
+        </button>
+      </div>
+    </main>
+
+    <!-- ==================== 画面2: ゲームプレイ画面 ==================== -->
+    <main id="screen-game" class="hidden flex-1 flex flex-col gap-3 py-3">
+
+      <!-- ステップ進行インジケーター -->
+      <div class="grid grid-cols-4 gap-1.5">
+        <div id="prog-1" class="h-2 rounded-full bg-slate-800 transition-colors"></div>
+        <div id="prog-2" class="h-2 rounded-full bg-slate-800 transition-colors"></div>
+        <div id="prog-3" class="h-2 rounded-full bg-slate-800 transition-colors"></div>
+        <div id="prog-4" class="h-2 rounded-full bg-slate-800 transition-colors"></div>
+      </div>
+
+      <!-- 現在の謎（指示パネル） -->
+      <section class="bg-slate-900/95 border border-slate-700 rounded-2xl p-4 shadow-xl">
+        <div class="flex items-center justify-between mb-2">
+          <span id="mission-step-tag" class="px-2.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-mono-digital font-bold">
+            STEP 1 / 4
+          </span>
+          <span id="last-scan-badge" class="text-[11px] font-mono-digital text-slate-400 truncate max-w-[180px]">
+            LAST: ---
+          </span>
+        </div>
+
+        <h2 id="mission-title" class="text-base sm:text-lg font-extrabold text-white leading-snug">
+          読み込み中...
+        </h2>
+        <p id="mission-desc" class="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+        </p>
+
+        <!-- Step 2用: 複数スキャンチェックリスト -->
+        <div id="step2-checklist" class="hidden mt-3 grid grid-cols-2 gap-2">
+          <div id="check-SUIKA" class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm font-bold text-slate-400">
+            <span>🍉 スイカ</span>
+            <span class="status-text font-mono-digital text-xs">[未]</span>
+          </div>
+          <div id="check-RINGO" class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm font-bold text-slate-400">
+            <span>🍎 リンゴ</span>
+            <span class="status-text font-mono-digital text-xs">[未]</span>
+          </div>
+        </div>
+
+        <!-- Step 3用: 隠しコマンド解放後の特別パネル -->
+        <div id="step3-secret-panel" class="hidden mt-3 p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/60 text-emerald-200 space-y-2">
+          <div class="text-xs font-mono-digital text-emerald-400 font-bold">🔓 HIDDEN COMMAND AUTHENTICATED</div>
+          <p class="text-xs sm:text-sm font-bold">
+            隠しコマンド認証！バーコード <span class="font-mono-digital bg-black/50 px-1.5 py-0.5 rounded text-emerald-300">SECRET</span> を読み取るか、下の解除ボタンを押せ！
+          </p>
+          <button
+            id="btn-step3-bypass"
+            type="button"
+            class="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow transition active:scale-95"
+          >
+            🔓 隠し解除ボタンで突破する
+          </button>
+        </div>
+      </section>
+
+      <!-- カメラ読み取りエリア -->
+      <section class="bg-slate-900/95 border border-slate-700 rounded-2xl p-3 shadow-xl flex flex-col gap-2.5">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="text-sm">📷</span>
+            <span class="text-xs font-bold text-slate-200">バーコードスキャナー</span>
+          </div>
+          <button
+            id="btn-toggle-camera"
+            type="button"
+            class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition active:scale-95"
+          >
+            カメラを起動
+          </button>
+        </div>
+
+        <!-- カメラプレビュー枠 -->
+        <div class="relative w-full aspect-[4/3] bg-black rounded-xl overflow-hidden border border-slate-700 flex items-center justify-center">
+          <div id="qr-reader" class="w-full h-full"></div>
+
+          <!-- カメラ停止時のプレースホルダー -->
+          <div id="camera-placeholder" class="absolute inset-0 flex flex-col items-center justify-center text-center p-4 bg-slate-950/90">
+            <div class="text-3xl mb-2">📱</div>
+            <p class="text-xs sm:text-sm text-slate-300 font-bold">カメラは停止中です</p>
+            <p class="text-[11px] text-slate-500 mt-1">
+              「カメラを起動」を押してバーコードを枠内に映してください
+            </p>
+          </div>
+
+          <!-- スキャン中のガイド枠＆レーザー -->
+          <div id="camera-overlay" class="hidden absolute inset-0 pointer-events-none">
+            <div class="absolute inset-6 border-2 border-emerald-400/70 rounded-lg"></div>
+            <div class="laser-line"></div>
+            <div id="cooldown-badge" class="hidden absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/80 border border-amber-400 text-amber-300 text-xs font-mono-digital">
+              COOLING DOWN...
+            </div>
+          </div>
+        </div>
+
+        <p id="camera-error-msg" class="hidden text-xs text-rose-400 bg-rose-950/50 border border-rose-500/30 rounded-lg p-2"></p>
+      </section>
+
+      <!-- 折りたたみ式 デバッグ／テストツール -->
+      <details class="bg-slate-900/90 border border-slate-700/80 rounded-2xl overflow-hidden">
+        <summary class="px-4 py-3 text-xs font-bold text-slate-300 cursor-pointer select-none flex items-center justify-between hover:bg-slate-800/50">
+          <span>🛠️ デバッグ／テスト入力ツール（カメラなし検証用）</span>
+          <span class="text-slate-500 text-[10px]">タップで開閉</span>
+        </summary>
+        <div class="p-3 pt-1 border-t border-slate-800 space-y-3">
+          <!-- 任意コード入力フォーム -->
+          <form id="manual-code-form" class="flex gap-2">
+            <input
+              id="manual-code-input"
+              type="text"
+              placeholder="コードを入力 (例: THUNDER)"
+              class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono-digital text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+            />
+            <button
+              type="submit"
+              class="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition active:scale-95"
+            >
+              送信
+            </button>
+          </form>
+
+          <!-- ワンタップ送信ボタン群 -->
+          <div>
+            <div class="text-[10px] text-slate-400 mb-1.5 font-mono-digital">ONE-TAP TEST CODES:</div>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button type="button" data-test-code="THUNDER" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-mono-digital text-amber-300 active:scale-95">THUNDER</button>
+              <button type="button" data-test-code="SUIKA" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-mono-digital text-emerald-300 active:scale-95">SUIKA</button>
+              <button type="button" data-test-code="RINGO" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-mono-digital text-rose-300 active:scale-95">RINGO</button>
+              <button type="button" data-test-code="WRONG" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-rose-500/50 text-[11px] font-mono-digital text-rose-400 active:scale-95">WRONG</button>
+              <button type="button" data-test-code="SECRET" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-[11px] font-mono-digital text-emerald-400 active:scale-95">SECRET</button>
+              <button type="button" data-test-code="BOMB_STOP" class="test-code-btn py-2 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-cyan-500/50 text-[11px] font-mono-digital text-cyan-300 active:scale-95">BOMB_STOP</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <!-- ==================== 画面3: クリア画面 ==================== -->
+    <main id="screen-clear" class="hidden flex-1 flex flex-col justify-center items-center py-6">
+      <div class="w-full bg-slate-900/95 border-2 border-emerald-500 rounded-2xl p-6 text-center shadow-2xl">
+        <div class="text-5xl mb-3">🛡️</div>
+        <div class="inline-block px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-xs font-mono-digital tracking-widest">
+          SYSTEM DISARMED
+        </div>
+        <h2 class="text-3xl font-black text-emerald-400 glow-green mt-3">
+          爆弾解除成功！
+        </h2>
+        <p class="text-sm text-slate-300 mt-2">
+          すべてのバーコードロックを解除し、爆発を阻止しました！
+        </p>
+
+        <div class="mt-5 bg-black/70 border border-emerald-500/40 rounded-xl p-4">
+          <div class="text-xs font-mono-digital text-slate-400">CLEAR TIME REMAINING</div>
+          <div id="clear-time-display" class="font-mono-digital text-4xl font-extrabold text-emerald-400 mt-1">
+            00:00
+          </div>
+        </div>
+
+        <button
+          id="btn-retry-clear"
+          type="button"
+          class="mt-6 w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base transition active:scale-95"
+        >
+          もう一度プレイする
+        </button>
+      </div>
+    </main>
+
+    <!-- ==================== 画面4: ゲームオーバー（爆発）画面 ==================== -->
+    <main id="screen-gameover" class="hidden flex-1 flex flex-col justify-center items-center py-6">
+      <div class="w-full bg-rose-950/90 border-2 border-rose-500 rounded-2xl p-6 text-center shadow-2xl">
+        <div class="text-6xl mb-3">💥</div>
+        <div class="inline-block px-3 py-1 rounded-full bg-rose-500/25 border border-rose-400 text-rose-200 text-xs font-mono-digital tracking-widest">
+          DETONATION COMPLETE
+        </div>
+        <h2 class="text-3xl font-black text-rose-400 glow-red mt-3">
+          MISSION FAILED
+        </h2>
+        <p class="text-sm text-rose-100/80 mt-2">
+          制限時間が経過し、爆弾が爆発してしまった...
+        </p>
+
+        <button
+          id="btn-retry-gameover"
+          type="button"
+          class="mt-6 w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-base transition active:scale-95"
+        >
+          リトライする
+        </button>
+      </div>
+    </main>
+
+  </div>
+
+  <!-- ==================== 不正解ペナルティ・オーバーレイ（10秒ロック＆隠しギミック） ==================== -->
+  <div id="penalty-overlay" class="hidden fixed inset-0 z-40 bg-rose-950/95 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center">
+    <div class="w-full max-w-sm bg-slate-950/90 border-2 border-rose-500 rounded-2xl p-6 shadow-2xl relative overflow-hidden">
+      <div class="hazard-stripe h-3 w-full absolute top-0 left-0"></div>
+      <div class="mt-2 text-xs font-mono-digital tracking-widest text-rose-400">
+        SECURITY LOCKDOWN // SCAN DISABLED
+      </div>
+      <h3 class="text-3xl font-black text-rose-500 glow-red mt-2">
+        不正解
+      </h3>
+      <p class="text-xs text-slate-300 mt-1">
+        誤ったバーコードを検知しました。<br />ロック解除までスキャンできません。
+      </p>
+
+      <!-- Step 3 の隠しギミック: 大きな「！」ボタン -->
+      <div class="my-5 flex flex-col items-center">
+        <button
+          id="btn-penalty-bang"
+          type="button"
+          class="w-24 h-24 rounded-full bg-rose-600/20 hover:bg-rose-600/30 border-4 border-rose-500 text-rose-400 font-black text-6xl flex items-center justify-center shadow-lg shadow-rose-900/60 transition active:scale-90 select-none"
+          aria-label="警告マーク"
+        >
+          ！
+        </button>
+        <div id="bang-feedback" class="h-5 mt-2 text-xs font-mono-digital text-amber-300"></div>
+      </div>
+
+      <div class="bg-black/80 border border-rose-500/40 rounded-xl py-2.5 px-4">
+        <div class="text-[10px] font-mono-digital text-slate-400">PENALTY LOCK</div>
+        <div id="penalty-countdown" class="font-mono-digital text-3xl font-extrabold text-amber-400">
+          10s
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== テスト用バーコード一覧モーダル ==================== -->
+  <div id="barcode-modal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+    <div class="w-full max-w-2xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+      <!-- モーダルヘッダー -->
+      <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 no-print">
+        <div>
+          <h3 class="text-sm sm:text-base font-bold text-white">🧾 テスト用バーコード一覧 (CODE128)</h3>
+          <p class="text-[11px] text-slate-400">PC画面に表示してスマホで読み取るか、印刷してテストできます</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            id="btn-print-barcodes"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition active:scale-95"
+          >
+            🖨️ 印刷
+          </button>
+          <button
+            id="btn-close-barcodes"
+            type="button"
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition active:scale-95"
+          >
+            ✕ 閉じる
+          </button>
+        </div>
+      </div>
+
+      <!-- バーコード一覧（印刷対象エリア） -->
+      <div id="barcode-print-area" class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-900">
+        <!-- JSで動的に白背景カードを生成 -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== アプリケーションロジック ==================== -->
+  <script>
+    /**
+     * Web Audio API 効果音シンセサイザー
+     * 外部音声ファイルを使わず、ブラウザ標準APIのみで爆弾解除端末のSEを合成します。
+     */
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+
+      init() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            this.ctx = new AudioCtx();
+          }
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      toggleMute() {
+        this.muted = !this.muted;
+        return this.muted;
+      }
+
+      playTone(freq, duration, type = 'sine', volume = 0.2, startTimeOffset = 0) {
+        if (this.muted || !this.ctx) return;
+        try {
+          const now = this.ctx.currentTime + startTimeOffset;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, now);
+          gain.gain.setValueAtTime(volume, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + duration);
+        } catch (e) {
+          // 音声再生エラーは無視して進行を止めない
+        }
+      }
+
+      // バーコード読み取りビープ音（ピッ）
+      playBeep() {
+        this.playTone(1480, 0.08, 'square', 0.12);
+      }
+
+      // 正解チャイム（ピンポーン）
+      playCorrect() {
+        this.playTone(880, 0.14, 'triangle', 0.22, 0);
+        this.playTone(1318.5, 0.28, 'triangle', 0.22, 0.12);
+      }
+
+      // 不正解ブザー（ブブー）
+      playWrong() {
+        this.playTone(165, 0.22, 'sawtooth', 0.22, 0);
+        this.playTone(130, 0.35, 'sawtooth', 0.22, 0.18);
+      }
+
+      // カウントダウン警告音（残り10秒など）
+      playTick(urgent = false) {
+        this.playTone(urgent ? 980 : 620, 0.06, 'square', urgent ? 0.14 : 0.07);
+      }
+
+      // 隠しボタンタップ音
+      playSecretTap(count) {
+        this.playTone(500 + count * 180, 0.09, 'sine', 0.2);
+      }
+
+      // 解除成功ファンファーレ
+      playVictory() {
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((n, idx) => {
+          this.playTone(n, 0.28, 'triangle', 0.22, idx * 0.12);
+        });
+      }
+
+      // 爆発音（ホワイトノイズ＋低音）
+      playExplosion() {
+        if (this.muted || !this.ctx) return;
+        try {
+          const duration = 1.1;
+          const bufferSize = this.ctx.sampleRate * duration;
+          const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+          const data = buffer.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.35));
+          }
+          const noise = this.ctx.createBufferSource();
+          noise.buffer = buffer;
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(600, this.ctx.currentTime);
+          filter.frequency.exponentialRampToValueAtTime(60, this.ctx.currentTime + duration);
+
+          const gain = this.ctx.createGain();
+          gain.gain.setValueAtTime(0.45, this.ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+
+          noise.connect(filter);
+          filter.connect(gain);
+          gain.connect(this.ctx.destination);
+          noise.start();
+        } catch (e) {}
+      }
+    }
+
+    /**
+     * ゲーム設定・ステップ定義
+     */
+    const TOTAL_TIME_SECONDS = 600; // 10分
+    const PENALTY_SECONDS = 10;     // 不正解ペナルティ10秒
+    const SCAN_COOLDOWN_MS = 2000;  // 連続読み取り防止クールダウン2秒
+
+    const STEPS = {
+      1: {
+        tag: 'STEP 1 / 4',
+        title: '【最初の謎】カミナリのバーコードを読み取れ',
+        desc: '爆弾の初期ロックを解除するため、カミナリ（THUNDER）のバーコードをスキャンせよ。',
+      },
+      2: {
+        tag: 'STEP 2 / 4',
+        title: '【No.1の扉】2つのフルーツを読み取れ',
+        desc: '枠に隠された2つのフルーツ（スイカ・リンゴ）のバーコードを順不同で両方読み取れ。',
+      },
+      3: {
+        tag: 'STEP 3 / 4',
+        title: '【No.2の扉】「！」マークを4回タップせよ',
+        desc: '「！」マークを4回タップしてロックを解除せよ。（※ヒント：どこにも見当たらないときは、わざと間違えてみよう）',
+      },
+      4: {
+        tag: 'STEP 4 / 4 // FINAL',
+        title: '【最後の扉】解除コードを読み取れ',
+        desc: 'ポスターに隠された『解除コード（BOMB_STOP）』を読み取って爆弾を停止せよ！',
+      },
+    };
+
+    const TEST_BARCODES = [
+      { code: 'THUNDER', label: '⚡ カミナリ（Step 1 正解）' },
+      { code: 'SUIKA', label: '🍉 スイカ（Step 2 正解①）' },
+      { code: 'RINGO', label: '🍎 リンゴ（Step 2 正解②）' },
+      { code: 'WRONG', label: '❌ ダミー／不正解（Step 3 ペナルティ誘発用）' },
+      { code: 'SECRET', label: '🔓 隠しコマンド（Step 3 突破用）' },
+      { code: 'BOMB_STOP', label: '🛡️ 爆弾解除コード（Step 4 最終正解）' },
+    ];
+
+    /**
+     * アプリケーション状態管理
+     */
+    const state = {
+      phase: 'title', // 'title' | 'playing' | 'clear' | 'gameover'
+      step: 1,
+      timeLeft: TOTAL_TIME_SECONDS,
+      timerInterval: null,
+
+      // Step 2 進捗
+      step2Found: { SUIKA: false, RINGO: false },
+
+      // Step 3 隠しギミック進捗
+      step3BangTaps: 0,
+      step3Unlocked: false,
+
+      // ペナルティ状態
+      isPenalty: false,
+      penaltyLeft: 0,
+      penaltyInterval: null,
+
+      // カメラ＆クールダウン
+      isCameraRunning: false,
+      html5QrCode: null,
+      lastScanTime: 0,
+    };
+
+    const sound = new SoundEngine();
+
+    // DOM参照
+    const el = {
+      appShell: document.getElementById('app-shell'),
+      statusDot: document.getElementById('status-dot'),
+      statusLabel: document.getElementById('status-label'),
+      stepBadge: document.getElementById('step-badge'),
+      timerDisplay: document.getElementById('timer-display'),
+      toastContainer: document.getElementById('toast-container'),
+
+      screenTitle: document.getElementById('screen-title'),
+      screenGame: document.getElementById('screen-game'),
+      screenClear: document.getElementById('screen-clear'),
+      screenGameover: document.getElementById('screen-gameover'),
+
+      missionStepTag: document.getElementById('mission-step-tag'),
+      lastScanBadge: document.getElementById('last-scan-badge'),
+      missionTitle: document.getElementById('mission-title'),
+      missionDesc: document.getElementById('mission-desc'),
+      step2Checklist: document.getElementById('step2-checklist'),
+      checkSuika: document.getElementById('check-SUIKA'),
+      checkRingo: document.getElementById('check-RINGO'),
+      step3SecretPanel: document.getElementById('step3-secret-panel'),
+      btnStep3Bypass: document.getElementById('btn-step3-bypass'),
+
+      btnStart: document.getElementById('btn-start-mission'),
+      btnMute: document.getElementById('btn-mute'),
+      btnToggleCamera: document.getElementById('btn-toggle-camera'),
+      cameraPlaceholder: document.getElementById('camera-placeholder'),
+      cameraOverlay: document.getElementById('camera-overlay'),
+      cooldownBadge: document.getElementById('cooldown-badge'),
+      cameraErrorMsg: document.getElementById('camera-error-msg'),
+
+      manualCodeForm: document.getElementById('manual-code-form'),
+      manualCodeInput: document.getElementById('manual-code-input'),
+
+      penaltyOverlay: document.getElementById('penalty-overlay'),
+      btnPenaltyBang: document.getElementById('btn-penalty-bang'),
+      bangFeedback: document.getElementById('bang-feedback'),
+      penaltyCountdown: document.getElementById('penalty-countdown'),
+
+      clearTimeDisplay: document.getElementById('clear-time-display'),
+      btnRetryClear: document.getElementById('btn-retry-clear'),
+      btnRetryGameover: document.getElementById('btn-retry-gameover'),
+
+      barcodeModal: document.getElementById('barcode-modal'),
+      barcodePrintArea: document.getElementById('barcode-print-area'),
+      btnOpenBarcodes: document.getElementById('btn-open-barcodes'),
+      btnCloseBarcodes: document.getElementById('btn-close-barcodes'),
+      btnPrintBarcodes: document.getElementById('btn-print-barcodes'),
+    };
+
+    /**
+     * ユーティリティ: 秒数を MM:SS 形式に変換
+     */
+    function formatTime(sec) {
+      const s = Math.max(0, sec);
+      const mins = String(Math.floor(s / 60)).padStart(2, '0');
+      const rem = String(s % 60).padStart(2, '0');
+      return `${mins}:${rem}`;
+    }
+
+    /**
+     * トースト通知を表示（alert不使用）
+     */
+    function showToast(message, type = 'info') {
+      const colors = {
+        info: 'bg-slate-800/95 border-slate-600 text-slate-100',
+        success: 'bg-emerald-950/95 border-emerald-500 text-emerald-200',
+        warning: 'bg-amber-950/95 border-amber-500 text-amber-200',
+        error: 'bg-rose-950/95 border-rose-500 text-rose-200',
+      };
+      const toast = document.createElement('div');
+      toast.className = `px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold text-center shadow-xl transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.textContent = message;
+      el.toastContainer.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-6px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 2400);
+    }
+
+    /**
+     * 画面切り替え
+     */
+    function switchScreen(phase) {
+      state.phase = phase;
+      el.screenTitle.classList.toggle('hidden', phase !== 'title');
+      el.screenGame.classList.toggle('hidden', phase !== 'playing');
+      el.screenClear.classList.toggle('hidden', phase !== 'clear');
+      el.screenGameover.classList.toggle('hidden', phase !== 'gameover');
+
+      if (phase === 'playing') {
+        el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping';
+        el.statusLabel.textContent = 'ARMED // DEFUSAL IN PROGRESS';
+      } else if (phase === 'clear') {
+        el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        el.statusLabel.textContent = 'SAFE // BOMB DISARMED';
+        el.stepBadge.textContent = 'MISSION COMPLETE';
+      } else if (phase === 'gameover') {
+        el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-600';
+        el.statusLabel.textContent = 'CRITICAL // DETONATED';
+        el.stepBadge.textContent = 'GAME OVER';
+      } else {
+        el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+        el.statusLabel.textContent = 'STANDBY // UNIT-01';
+        el.stepBadge.textContent = 'MISSION READY';
+      }
+    }
+
+    /**
+     * 現在のステップUIを描画
+     */
+    function renderStepUI() {
+      const info = STEPS[state.step];
+      el.missionStepTag.textContent = info.tag;
+      el.stepBadge.textContent = info.tag;
+      el.missionTitle.textContent = info.title;
+      el.missionDesc.textContent = info.desc;
+
+      // プログレスバー更新
+      for (let i = 1; i <= 4; i++) {
+        const bar = document.getElementById(`prog-${i}`);
+        if (i < state.step) {
+          bar.className = 'h-2 rounded-full bg-emerald-500 shadow-sm shadow-emerald-500/50 transition-colors';
+        } else if (i === state.step) {
+          bar.className = 'h-2 rounded-full bg-amber-400 animate-pulse transition-colors';
+        } else {
+          bar.className = 'h-2 rounded-full bg-slate-800 transition-colors';
+        }
+      }
+
+      // Step 2 チェックリスト表示制御
+      el.step2Checklist.classList.toggle('hidden', state.step !== 2);
+      updateCheckItem(el.checkSuika, state.step2Found.SUIKA);
+      updateCheckItem(el.checkRingo, state.step2Found.RINGO);
+
+      // Step 3 隠しパネル表示制御
+      el.step3SecretPanel.classList.toggle('hidden', !(state.step === 3 && state.step3Unlocked));
+    }
+
+    function updateCheckItem(node, found) {
+      const statusSpan = node.querySelector('.status-text');
+      if (found) {
+        node.className = 'flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-950/70 border border-emerald-500 text-sm font-bold text-emerald-300';
+        statusSpan.textContent = '[済✓]';
+      } else {
+        node.className = 'flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm font-bold text-slate-400';
+        statusSpan.textContent = '[未]';
+      }
+    }
+
+    /**
+     * ミッション開始／リセット
+     */
+    function startMission() {
+      sound.init();
+      sound.playBeep();
+
+      // 状態初期化
+      clearInterval(state.timerInterval);
+      clearPenalty();
+      state.step = 1;
+      state.timeLeft = TOTAL_TIME_SECONDS;
+      state.step2Found = { SUIKA: false, RINGO: false };
+      state.step3BangTaps = 0;
+      state.step3Unlocked = false;
+      el.lastScanBadge.textContent = 'LAST: ---';
+
+      el.timerDisplay.textContent = formatTime(state.timeLeft);
+      el.timerDisplay.className = 'font-mono-digital text-4xl sm:text-5xl font-extrabold tracking-wider text-rose-500 glow-red';
+
+      switchScreen('playing');
+      renderStepUI();
+
+      // カウントダウン開始
+      state.timerInterval = setInterval(() => {
+        state.timeLeft -= 1;
+        el.timerDisplay.textContent = formatTime(state.timeLeft);
+
+        // 残り10秒以下は警告音
+        if (state.timeLeft <= 10 && state.timeLeft > 0) {
+          sound.playTick(true);
+        } else if (state.timeLeft % 60 === 0 && state.timeLeft > 0) {
+          sound.playTick(false);
+        }
+
+        if (state.timeLeft <= 0) {
+          triggerGameOver();
+        }
+      }, 1000);
+    }
+
+    /**
+     * 次のステップへ進む
+     */
+    function advanceStep() {
+      sound.playCorrect();
+      if (state.step < 4) {
+        state.step += 1;
+        renderStepUI();
+        showToast(`ロック解除！ STEP ${state.step} へ進みます`, 'success');
+      } else {
+        triggerClear();
+      }
+    }
+
+    /**
+     * クリア処理
+     */
+    function triggerClear() {
+      clearInterval(state.timerInterval);
+      clearPenalty();
+      stopCamera();
+      sound.playVictory();
+
+      el.clearTimeDisplay.textContent = formatTime(state.timeLeft);
+      el.timerDisplay.className = 'font-mono-digital text-4xl sm:text-5xl font-extrabold tracking-wider text-emerald-400 glow-green';
+      switchScreen('clear');
+    }
+
+    /**
+     * ゲームオーバー（爆発）処理
+     */
+    function triggerGameOver() {
+      clearInterval(state.timerInterval);
+      clearPenalty();
+      stopCamera();
+      sound.playExplosion();
+
+      el.appShell.classList.add('animate-shake');
+      setTimeout(() => el.appShell.classList.remove('animate-shake'), 400);
+      switchScreen('gameover');
+    }
+
+    /**
+     * 不正解ペナルティ発動（10秒間スキャン不可）
+     */
+    function triggerPenalty() {
+      sound.playWrong();
+      el.appShell.classList.add('animate-shake');
+      setTimeout(() => el.appShell.classList.remove('animate-shake'), 400);
+
+      state.isPenalty = true;
+      state.penaltyLeft = PENALTY_SECONDS;
+      el.penaltyCountdown.textContent = `${state.penaltyLeft}s`;
+      el.bangFeedback.textContent = '';
+      el.penaltyOverlay.classList.remove('hidden');
+
+      clearInterval(state.penaltyInterval);
+      state.penaltyInterval = setInterval(() => {
+        state.penaltyLeft -= 1;
+        el.penaltyCountdown.textContent = `${Math.max(0, state.penaltyLeft)}s`;
+        if (state.penaltyLeft <= 0) {
+          clearPenalty();
+        }
+      }, 1000);
+    }
+
+    function clearPenalty() {
+      state.isPenalty = false;
+      clearInterval(state.penaltyInterval);
+      el.penaltyOverlay.classList.add('hidden');
+    }
+
+    /**
+     * バーコード照合ロジック（カメラ・テスト入力共通）
+     */
+    function handleScannedCode(rawCode, fromCamera = false) {
+      if (state.phase !== 'playing') return;
+      if (state.isPenalty) return;
+
+      const now = Date.now();
+      if (fromCamera && now - state.lastScanTime < SCAN_COOLDOWN_MS) {
+        return; // クールダウン中は無視
+      }
+      state.lastScanTime = now;
+
+      if (fromCamera) {
+        el.cooldownBadge.classList.remove('hidden');
+        setTimeout(() => el.cooldownBadge.classList.add('hidden'), SCAN_COOLDOWN_MS);
+      }
+
+      const code = String(rawCode || '').trim().toUpperCase();
+      if (!code) return;
+
+      sound.init();
+      sound.playBeep();
+      el.lastScanBadge.textContent = `LAST: ${code}`;
+
+      // ステップごとの判定
+      if (state.step === 1) {
+        if (code === 'THUNDER') {
+          advanceStep();
+        } else {
+          triggerPenalty();
+        }
+      } else if (state.step === 2) {
+        if (code === 'SUIKA' || code === 'RINGO') {
+          if (state.step2Found[code]) {
+            showToast(`${code} はすでに読み取り済みです`, 'warning');
+          } else {
+            state.step2Found[code] = true;
+            renderStepUI();
+            if (state.step2Found.SUIKA && state.step2Found.RINGO) {
+              advanceStep();
+            } else {
+              sound.playCorrect();
+              showToast(`${code} を認証！もう1つのフルーツを探せ`, 'success');
+            }
+          }
+        } else {
+          triggerPenalty();
+        }
+      } else if (state.step === 3) {
+        // 隠しコマンド解放後のみ SECRET を受付
+        if (state.step3Unlocked && code === 'SECRET') {
+          advanceStep();
+        } else {
+          triggerPenalty();
+        }
+      } else if (state.step === 4) {
+        if (code === 'BOMB_STOP') {
+          advanceStep();
+        } else {
+          triggerPenalty();
+        }
+      }
+    }
+
+    /**
+     * ペナルティ画面の「！」ボタンタップ処理（Step 3 隠しギミック）
+     */
+    el.btnPenaltyBang.addEventListener('click', () => {
+      sound.init();
+      if (state.step === 3 && !state.step3Unlocked) {
+        state.step3BangTaps += 1;
+        sound.playSecretTap(state.step3BangTaps);
+        el.bangFeedback.textContent = `HIDDEN INPUT: ${state.step3BangTaps} / 4`;
+
+        if (state.step3BangTaps >= 4) {
+          state.step3Unlocked = true;
+          clearPenalty();
+          sound.playCorrect();
+          renderStepUI();
+          showToast('隠しコマンド認証！SECRETを読み取るか解除ボタンを押せ！', 'success');
+        }
+      } else {
+        // Step 3以外では通常のタップ反応のみ
+        sound.playTick(false);
+      }
+    });
+
+    // Step 3 隠し解除ボタン
+    el.btnStep3Bypass.addEventListener('click', () => {
+      if (state.phase === 'playing' && state.step === 3 && state.step3Unlocked) {
+        advanceStep();
+      }
+    });
+
+    /**
+     * カメラ起動／停止（html5-qrcode）
+     */
+    async function startCamera() {
+      el.cameraErrorMsg.classList.add('hidden');
+      if (typeof Html5Qrcode === 'undefined') {
+        showCameraError('バーコード読み取りライブラリの読み込みに失敗しました。下部のテストツールをご利用ください。');
+        return;
+      }
+
+      try {
+        if (!state.html5QrCode) {
+          state.html5QrCode = new Html5Qrcode('qr-reader', {
+            formatsToSupport: [
+              Html5QrcodeSupportedFormats.CODE_128,
+              Html5QrcodeSupportedFormats.EAN_13,
+              Html5QrcodeSupportedFormats.EAN_8,
+              Html5QrcodeSupportedFormats.QR_CODE,
+            ],
+            verbose: false,
+          });
+        }
+
+        const config = {
+          fps: 10,
+          qrbox: { width: 240, height: 120 },
+          aspectRatio: 1.333,
+        };
+
+        await state.html5QrCode.start(
+          { facingMode: 'environment' },
+          config,
+          (decodedText) => {
+            handleScannedCode(decodedText, true);
+          },
+          () => {
+            // 毎フレームの未検出エラーは無視
+          }
+        );
+
+        state.isCameraRunning = true;
+        el.cameraPlaceholder.classList.add('hidden');
+        el.cameraOverlay.classList.remove('hidden');
+        el.btnToggleCamera.textContent = 'カメラを停止';
+        el.btnToggleCamera.className = 'px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition active:scale-95';
+      } catch (err) {
+        showCameraError('カメラを起動できませんでした（HTTPS接続やカメラ権限が必要です）。下部の「テスト入力ツール」で動作を確認できます。');
+      }
+    }
+
+    async function stopCamera() {
+      if (state.html5QrCode && state.isCameraRunning) {
+        try {
+          await state.html5QrCode.stop();
+        } catch (e) {}
+      }
+      state.isCameraRunning = false;
+      el.cameraPlaceholder.classList.remove('hidden');
+      el.cameraOverlay.classList.add('hidden');
+      el.btnToggleCamera.textContent = 'カメラを起動';
+      el.btnToggleCamera.className = 'px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition active:scale-95';
+    }
+
+    function showCameraError(msg) {
+      el.cameraErrorMsg.textContent = msg;
+      el.cameraErrorMsg.classList.remove('hidden');
+    }
+
+    el.btnToggleCamera.addEventListener('click', () => {
+      sound.init();
+      if (state.isCameraRunning) {
+        stopCamera();
+      } else {
+        startCamera();
+      }
+    });
+
+    /**
+     * テスト用バーコード一覧モーダル（JsBarcode描画）
+     */
+    function renderTestBarcodes() {
+      el.barcodePrintArea.innerHTML = '';
+      TEST_BARCODES.forEach((item, index) => {
+        const card = document.createElement('div');
+        card.className = 'bg-white text-slate-900 rounded-xl p-3 flex flex-col items-center justify-center shadow border border-slate-200';
+
+        const title = document.createElement('div');
+        title.className = 'text-xs font-bold text-slate-700 mb-1 text-center';
+        title.textContent = item.label;
+
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.id = `barcode-svg-${index}`;
+        svg.classList.add('max-w-full', 'h-auto');
+
+        card.appendChild(title);
+        card.appendChild(svg);
+        el.barcodePrintArea.appendChild(card);
+
+        if (typeof JsBarcode !== 'undefined') {
+          try {
+            JsBarcode(svg, item.code, {
+              format: 'CODE128',
+              lineColor: '#000000',
+              background: '#ffffff',
+              width: 2,
+              height: 60,
+              displayValue: true,
+              fontSize: 14,
+              margin: 8,
+            });
+          } catch (e) {}
+        }
+      });
+    }
+
+    el.btnOpenBarcodes.addEventListener('click', () => {
+      renderTestBarcodes();
+      el.barcodeModal.classList.remove('hidden');
+    });
+
+    el.btnCloseBarcodes.addEventListener('click', () => {
+      el.barcodeModal.classList.add('hidden');
+    });
+
+    el.barcodeModal.addEventListener('click', (e) => {
+      if (e.target === el.barcodeModal) {
+        el.barcodeModal.classList.add('hidden');
+      }
+    });
+
+    el.btnPrintBarcodes.addEventListener('click', () => {
+      window.print();
+    });
+
+    /**
+     * その他イベントリスナー
+     */
+    el.btnStart.addEventListener('click', startMission);
+    el.btnRetryClear.addEventListener('click', startMission);
+    el.btnRetryGameover.addEventListener('click', startMission);
+
+    el.btnMute.addEventListener('click', () => {
+      sound.init();
+      const muted = sound.toggleMute();
+      el.btnMute.textContent = muted ? '🔇' : '🔊';
+      showToast(muted ? '効果音をミュートしました' : '効果音をオンにしました', 'info');
+    });
+
+    // デバッグ用テキスト入力送信
+    el.manualCodeForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = el.manualCodeInput.value;
+      if (val.trim()) {
+        handleScannedCode(val, false);
+        el.manualCodeInput.value = '';
+      }
+    });
+
+    // デバッグ用ワンタップボタン
+    document.querySelectorAll('.test-code-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleScannedCode(btn.getAttribute('data-test-code'), false);
+      });
+    });
+  </script>
+</body>
+</html>
